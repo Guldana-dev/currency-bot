@@ -147,20 +147,23 @@ def test_transfer_successful_validation():
     bot.transfer_recipients[12345] = 67890
 
     try:
-        with patch.object(bot, "get_balance", return_value=1000), \
-             patch.object(bot, "is_user_verified", return_value=True), \
-             patch.object(bot.bot, "send_message") as mock_send:
-
+        with (
+            patch.object(bot, "get_balance", return_value=1000),
+            patch.object(bot, "is_user_verified", return_value=True),
+            patch.object(bot, "transfer_money", return_value=True) as mock_transfer,
+            patch.object(bot.bot, "send_message") as mock_send,
+        ):
             bot.validate_transfer_amount(message)
 
-            assert "успешно пройдена" in mock_send.call_args.args[1]
+            mock_transfer.assert_called_once_with(12345, 67890, 500)
 
+            assert "Перевод успешно выполнен" in mock_send.call_args.args[1]
             assert 12345 not in bot.user_states
             assert 12345 not in bot.transfer_recipients
 
     finally:
-        bot.user_states.clear()
-        bot.transfer_recipients.clear()
+        bot.user_states.pop(12345, None)
+        bot.transfer_recipients.pop(12345, None)
 
 def test_transfer_cancellation():
     message = SimpleNamespace(
@@ -187,3 +190,122 @@ def test_transfer_cancellation():
     finally:
         bot.user_states.clear()
         bot.transfer_recipients.clear()
+
+def test_profile_clears_transfer_state():
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=12345),
+        from_user=SimpleNamespace(id=12345),
+        text=bot.PROFILE,
+    )
+
+    bot.user_states[12345] = "transfer_phone"
+    bot.transfer_recipients[12345] = 67890
+
+    try:
+        with (
+            patch.object(bot, "get_user", return_value=("Test", "User")),
+            patch.object(bot, "get_phone_number", return_value="+77001111111"),
+            patch.object(bot, "get_balance", return_value=1000),
+            patch.object(bot, "is_user_verified", return_value=True),
+            patch.object(bot.bot, "send_message") as mock_send,
+        ):
+            bot.show_profile(message)
+
+            assert 12345 not in bot.user_states
+            assert 12345 not in bot.transfer_recipients
+            assert "Твой профиль" in mock_send.call_args.args[1]
+
+    finally:
+        bot.clear_user_state(12345)
+
+
+def test_back_clears_transfer_state():
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=12345),
+        from_user=SimpleNamespace(id=12345),
+        text=bot.BACK,
+    )
+
+    bot.user_states[12345] = "transfer_phone"
+    bot.transfer_recipients[12345] = 67890
+
+    try:
+        with patch.object(bot.bot, "send_message") as mock_send:
+            bot.back_to_main(message)
+
+            assert 12345 not in bot.user_states
+            assert 12345 not in bot.transfer_recipients
+            assert "Главное меню" in mock_send.call_args.args[1]
+
+    finally:
+        bot.clear_user_state(12345)
+
+
+def test_edit_profile_clears_transfer_state():
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=12345),
+        from_user=SimpleNamespace(id=12345),
+        text=bot.EDIT_PROFILE,
+    )
+
+    bot.user_states[12345] = "transfer_phone"
+    bot.transfer_recipients[12345] = 67890
+
+    try:
+        with patch.object(bot.bot, "send_message") as mock_send:
+            bot.edit_profile(message)
+
+            assert bot.user_states[12345] == "register_first_name"
+            assert 12345 not in bot.transfer_recipients
+            assert "Введи новое имя" in mock_send.call_args.args[1]
+
+    finally:
+        bot.clear_user_state(12345)
+
+
+def test_cancel_recipient_search():
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=12345),
+        from_user=SimpleNamespace(id=12345),
+        text=bot.MAIN_MENU,
+    )
+
+    bot.user_states[12345] = "transfer_phone"
+    bot.transfer_recipients[12345] = 67890
+
+    try:
+        with patch.object(bot.bot, "send_message") as mock_send:
+            bot.find_transfer_recipient(message)
+
+            assert 12345 not in bot.user_states
+            assert 12345 not in bot.transfer_recipients
+            assert "Главное меню" in mock_send.call_args.args[1]
+
+    finally:
+        bot.clear_user_state(12345)
+
+
+def test_start_clears_transfer_state():
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=12345),
+        from_user=SimpleNamespace(id=12345),
+        text="/start",
+    )
+
+    bot.user_states[12345] = "transfer_phone"
+    bot.transfer_recipients[12345] = 67890
+
+    try:
+        with (
+            patch.object(bot, "get_user", return_value=("Test", "User")),
+            patch.object(bot, "is_user_verified", return_value=True),
+            patch.object(bot.bot, "send_message") as mock_send,
+        ):
+            bot.start(message)
+
+            assert 12345 not in bot.user_states
+            assert 12345 not in bot.transfer_recipients
+            assert "С возвращением" in mock_send.call_args.args[1]
+
+    finally:
+        bot.clear_user_state(12345)
