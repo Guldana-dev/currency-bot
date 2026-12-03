@@ -154,3 +154,91 @@ def test_get_user_by_phone_without_plus(tmp_path, monkeypatch):
 
     assert recipient is not None
     assert recipient[0] == 123
+
+def prepare_transfer_users(tmp_path, monkeypatch):
+    db_path = tmp_path / "test.db"
+    monkeypatch.setattr(database, "DB_NAME", str(db_path))
+
+    database.init_db()
+
+    database.save_user(123, "Test", "Sender")
+    database.save_user(456, "Test", "Recipient")
+
+    database.verify_user(123, "+77001111111")
+    database.verify_user(456, "+77002222222")
+
+    return db_path
+
+
+def test_successful_transfer(tmp_path, monkeypatch):
+    prepare_transfer_users(tmp_path, monkeypatch)
+
+    result = database.transfer_money(123, 456, 300)
+
+    assert result is True
+    assert database.get_balance(123) == 700
+    assert database.get_balance(456) == 1300
+
+
+def test_transfer_insufficient_balance(tmp_path, monkeypatch):
+    prepare_transfer_users(tmp_path, monkeypatch)
+
+    result = database.transfer_money(123, 456, 1500)
+
+    assert result is False
+    assert database.get_balance(123) == 1000
+    assert database.get_balance(456) == 1000
+
+
+def test_transfer_to_unverified_recipient(tmp_path, monkeypatch):
+    db_path = prepare_transfer_users(tmp_path, monkeypatch)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE users SET is_verified = 0 WHERE telegram_id = 456"
+        )
+
+    result = database.transfer_money(123, 456, 300)
+
+    assert result is False
+    assert database.get_balance(123) == 1000
+    assert database.get_balance(456) == 1000
+
+
+def test_transfer_to_self(tmp_path, monkeypatch):
+    prepare_transfer_users(tmp_path, monkeypatch)
+
+    result = database.transfer_money(123, 123, 300)
+
+    assert result is False
+    assert database.get_balance(123) == 1000
+
+
+def test_transfer_invalid_amount(tmp_path, monkeypatch):
+    prepare_transfer_users(tmp_path, monkeypatch)
+
+    for amount in (0, -100, 10.5, "100"):
+        assert database.transfer_money(123, 456, amount) is False
+
+    assert database.get_balance(123) == 1000
+    assert database.get_balance(456) == 1000
+
+
+def test_transfer_rollback(tmp_path, monkeypatch):
+    db_path = prepare_transfer_users(tmp_path, monkeypatch)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_recipient_update
+            BEFORE UPDATE OF balance ON users
+            WHEN OLD.telegram_id = 456
+            BEGIN
+                SELECT RAISE(ABORT, 'Transfer failed');
+            END;
+        """)
+
+    result = database.transfer_money(123, 456, 300)
+
+    assert result is False
+    assert database.get_balance(123) == 1000
+    assert database.get_balance(456) == 1000

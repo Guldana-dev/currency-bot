@@ -12,6 +12,7 @@ from database import (
     is_user_verified,
     get_phone_number,
     get_user_by_phone,
+    transfer_money,
 )
 
 from currency_service import get_exchange_rate
@@ -20,6 +21,7 @@ from keyboards import (
     BALANCE,
     TRANSFER,
     EDIT_PROFILE,
+    BACK,
     MAIN_MENU,
     main_keyboard,
     profile_keyboard,
@@ -47,12 +49,19 @@ user_states = {}
 # Запоминаем получателя перевода
 transfer_recipients = {}
 
+def clear_user_state(telegram_id):
+    user_states.pop(telegram_id, None)
+    user_states.pop(f"{telegram_id}_first_name", None)
+    transfer_recipients.pop(telegram_id, None)
+
 # Запуск бота
 
 
 @bot.message_handler(commands=["start"])
 def start(message):
     telegram_id = message.from_user.id
+    clear_user_state(telegram_id)
+    user_currencies.pop(message.chat.id, None)
     user = get_user(telegram_id)
 
     if user is None:
@@ -164,6 +173,8 @@ def register_last_name(message):
 )
 def show_profile(message):
     telegram_id = message.from_user.id
+    clear_user_state(telegram_id)
+    user_currencies.pop(message.chat.id, None)
     user = get_user(telegram_id)
 
     if user is None:
@@ -294,7 +305,8 @@ def start_transfer(message):
         message.chat.id,
         "💸 Перевод денег\n\n"
         "Введи номер телефона получателя:\n"
-        "Например: +77001234567"
+        "Например: +77001234567",
+        reply_markup=transfer_keyboard()
     )
 
 # Поиск получателя перевода по номеру телефона
@@ -302,6 +314,7 @@ def start_transfer(message):
     func=lambda message: (
         message.content_type == "text"
         and user_states.get(message.from_user.id) == "transfer_phone"
+        and message.text not in [BACK, EDIT_PROFILE]
     )
 )
 def find_transfer_recipient(message):
@@ -309,7 +322,8 @@ def find_transfer_recipient(message):
     phone_number = (message.text or "").strip()
 
     if phone_number == MAIN_MENU:
-        user_states.pop(telegram_id, None)
+        clear_user_state(telegram_id)
+        user_currencies.pop(message.chat.id, None)
         bot.send_message(
             message.chat.id,
             "🏠 Главное меню",
@@ -366,14 +380,15 @@ def find_transfer_recipient(message):
     func=lambda message: (
         message.content_type == "text"
         and user_states.get(message.from_user.id) == "transfer_amount"
+        and message.text not in [BACK, EDIT_PROFILE]
     )
 )
 def validate_transfer_amount(message):
     telegram_id = message.from_user.id
 
     if message.text == MAIN_MENU:
-        user_states.pop(telegram_id, None)
-        transfer_recipients.pop(telegram_id, None)
+        clear_user_state(telegram_id)
+        user_currencies.pop(message.chat.id, None)
 
         bot.send_message(
             message.chat.id,
@@ -419,12 +434,21 @@ def validate_transfer_amount(message):
         transfer_recipients.pop(telegram_id, None)
         return
 
+    if not transfer_money(telegram_id, recipient_id, amount):
+        bot.send_message(
+            message.chat.id,
+            "❌ Не удалось выполнить перевод. "
+            "Проверь баланс и доступность получателя."
+        )
+        return
+
     user_states.pop(telegram_id, None)
     transfer_recipients.pop(telegram_id, None)
 
     bot.send_message(
         message.chat.id,
-        "✅ Проверка перевода успешно пройдена!",
+        f"✅ Перевод успешно выполнен!\n\n"
+        f"💸 Сумма: {amount} единиц",
         reply_markup=main_keyboard()
     )
 
@@ -434,6 +458,8 @@ def validate_transfer_amount(message):
 )
 def edit_profile(message):
     telegram_id = message.from_user.id
+    clear_user_state(telegram_id)
+    user_currencies.pop(message.chat.id, None)
     user_states[telegram_id] = "register_first_name"
 
     bot.send_message(
@@ -445,9 +471,13 @@ def edit_profile(message):
 
 # Возврат в главное меню
 @bot.message_handler(
-    func=lambda message: message.text == "⬅️ Назад"
+    func=lambda message: message.text == BACK
 )
 def back_to_main(message):
+    telegram_id = message.from_user.id
+    clear_user_state(telegram_id)
+    user_currencies.pop(message.chat.id, None)
+
     bot.send_message(
         message.chat.id,
         "Главное меню. Выбери валюту или свой профиль:",
@@ -458,6 +488,10 @@ def back_to_main(message):
     func=lambda message: message.text == MAIN_MENU
 )
 def return_to_main_menu(message):
+    telegram_id = message.from_user.id
+    clear_user_state(telegram_id)
+    user_currencies.pop(message.chat.id, None)
+
     bot.send_message(
         message.chat.id,
         "🏠 Главное меню. Выбери нужный раздел:",

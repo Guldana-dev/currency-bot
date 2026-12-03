@@ -1,5 +1,6 @@
 
 import sqlite3
+from contextlib import closing
 from config import INITIAL_BALANCE
 
 DB_NAME = "bot.db"
@@ -159,3 +160,61 @@ def get_user_by_phone(phone_number):
         )
 
         return cursor.fetchone()
+
+def transfer_money(sender_id, recipient_id, amount):
+    if sender_id == recipient_id or type(amount) is not int or amount <= 0:
+        return False
+
+    try:
+        with closing(sqlite3.connect(DB_NAME)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+
+            sender = conn.execute(
+                """
+                SELECT balance, is_verified
+                FROM users
+                WHERE telegram_id = ?
+                """,
+                (sender_id,)
+            ).fetchone()
+
+            recipient = conn.execute(
+                """
+                SELECT is_verified
+                FROM users
+                WHERE telegram_id = ?
+                """,
+                (recipient_id,)
+            ).fetchone()
+
+            if sender is None or not sender[1]:
+                return False
+
+            if sender[0] < amount:
+                return False
+
+            if recipient is None or not recipient[0]:
+                return False
+
+            conn.execute(
+                """
+                UPDATE users
+                SET balance = balance - ?
+                WHERE telegram_id = ?
+                """,
+                (amount, sender_id)
+            )
+
+            conn.execute(
+                """
+                UPDATE users
+                SET balance = balance + ?
+                WHERE telegram_id = ?
+                """,
+                (amount, recipient_id)
+            )
+
+        return True
+
+    except (sqlite3.Error, OverflowError):
+        return False
