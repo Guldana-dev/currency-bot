@@ -1,6 +1,8 @@
 
+import logging
 import urllib.error
 import telebot
+from telebot.apihelper import ApiException
 
 from config import TOKEN
 from database import (
@@ -39,6 +41,7 @@ from keyboards import (
 )
 
 bot = telebot.TeleBot(TOKEN)
+logger = logging.getLogger(__name__)
 
 # Запоминаем валюту для каждого чата
 user_currencies = {}
@@ -375,6 +378,29 @@ def find_transfer_recipient(message):
         reply_markup=transfer_keyboard()
     )
 
+def notify_transfer_recipient(sender_id, recipient_id, amount):
+    sender = get_user(sender_id)
+
+    sender_name = (
+        f"{sender[0]} {sender[1]}"
+        if sender
+        else "Пользователь"
+    )
+
+    try:
+        bot.send_message(
+            recipient_id,
+            f"💰 На твой баланс поступили средства!\n\n"
+            f"👤 Отправитель: {sender_name}\n"
+            f"💸 Сумма: {amount} единиц"
+        )
+    except (ApiException, OSError):
+        logger.warning(
+            "Failed to notify transfer recipient",
+            exc_info=True
+        )
+
+
 # Проверка суммы перевода
 @bot.message_handler(
     func=lambda message: (
@@ -444,6 +470,12 @@ def validate_transfer_amount(message):
 
     user_states.pop(telegram_id, None)
     transfer_recipients.pop(telegram_id, None)
+
+    notify_transfer_recipient(
+        telegram_id,
+        recipient_id,
+        amount
+    )
 
     bot.send_message(
         message.chat.id,
