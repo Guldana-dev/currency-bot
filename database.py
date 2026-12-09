@@ -19,6 +19,18 @@ def init_db():
             )
         """)
 
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sender_id INTEGER NOT NULL,
+                recipient_id INTEGER NOT NULL,
+                amount INTEGER NOT NULL CHECK (amount > 0),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (sender_id) REFERENCES users(telegram_id),
+                FOREIGN KEY (recipient_id) REFERENCES users(telegram_id)
+            )
+        """)
+
         # Проверяем существующие колонки
         columns = conn.execute(
             "PRAGMA table_info(users)"
@@ -214,7 +226,44 @@ def transfer_money(sender_id, recipient_id, amount):
                 (amount, recipient_id)
             )
 
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    sender_id, recipient_id, amount
+                )
+                VALUES (?, ?, ?)
+                """,
+                (sender_id, recipient_id, amount)
+            )
+
         return True
 
     except (sqlite3.Error, OverflowError):
         return False
+
+
+def get_transaction_history(telegram_id, limit=None, start_date=None, end_date=None):
+    with sqlite3.connect(DB_NAME) as conn:
+        query = """
+            SELECT sender_id, recipient_id, amount, created_at
+            FROM transactions
+            WHERE (sender_id = ? OR recipient_id = ?)
+        """
+
+        params = [telegram_id, telegram_id]
+
+        if start_date is not None:
+            query += " AND DATE(created_at) >= ?"
+            params.append(start_date)
+
+        if end_date is not None:
+            query += " AND DATE(created_at) <= ?"
+            params.append(end_date)
+
+        query += " ORDER BY created_at DESC, id DESC"
+
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+
+        return conn.execute(query, params).fetchall()
