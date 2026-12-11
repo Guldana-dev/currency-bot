@@ -1,10 +1,13 @@
 
 import logging
+import csv
+import io
+from datetime import datetime
 import urllib.error
 import telebot
 from telebot.apihelper import ApiException
 
-from config import TOKEN
+from config import TOKEN, TRANSACTION_HISTORY_LIMIT
 from database import (
     init_db,
     get_user,
@@ -15,6 +18,7 @@ from database import (
     get_phone_number,
     get_user_by_phone,
     transfer_money,
+    get_transaction_history,
 )
 
 from currency_service import get_exchange_rate
@@ -22,6 +26,8 @@ from keyboards import (
     PROFILE,
     BALANCE,
     TRANSFER,
+    TRANSACTION_HISTORY,
+    HISTORY_PERIOD,
     EDIT_PROFILE,
     BACK,
     MAIN_MENU,
@@ -38,6 +44,7 @@ from keyboards import (
     action_keyboard,
     phone_keyboard,
     transfer_keyboard,
+    history_keyboard,
 )
 
 bot = telebot.TeleBot(TOKEN)
@@ -56,6 +63,7 @@ def clear_user_state(telegram_id):
     user_states.pop(telegram_id, None)
     user_states.pop(f"{telegram_id}_first_name", None)
     transfer_recipients.pop(telegram_id, None)
+    user_states.pop(f"{telegram_id}_history_start", None)
 
 # Запуск бота
 
@@ -282,6 +290,212 @@ def show_balance(message):
         message.chat.id,
         f"💰 Твой баланс: {balance} единиц"
     )
+
+# Пользователь просматривает историю операций
+@bot.message_handler(
+    func=lambda message: message.text == TRANSACTION_HISTORY
+)
+def show_transaction_history(message):
+    telegram_id = message.from_user.id
+
+    if message.chat.type != "private":
+        bot.send_message(
+            message.chat.id,
+            "История операций доступна только в личном чате."
+        )
+        return
+
+    if not is_user_verified(telegram_id):
+        bot.send_message(
+            message.chat.id,
+            "❌ Сначала подтверди номер телефона через /start."
+        )
+        return
+
+    clear_user_state(telegram_id)
+    user_currencies.pop(message.chat.id, None)
+
+    transactions = get_transaction_history(
+        telegram_id,
+        limit=TRANSACTION_HISTORY_LIMIT + 1
+    )
+
+    if not transactions:
+        bot.send_message(
+            message.chat.id,
+            "📋 У тебя пока нет операций.",
+            reply_markup=history_keyboard()
+        )
+        return
+
+    has_more = len(transactions) > TRANSACTION_HISTORY_LIMIT
+    transactions = transactions[:TRANSACTION_HISTORY_LIMIT]
+
+    lines = ["📋 Последние операции:"]
+
+    for sender_id, recipient_id, amount, created_at in transactions:
+        if sender_id == telegram_id:
+            operation = f"🔴 Перевод: -{amount} единиц"
+        else:
+            operation = f"🟢 Поступление: +{amount} единиц"
+
+        lines.append(f"{operation}\n📅 {created_at} UTC")
+
+    if has_more:
+        lines.append(
+            "📅 Есть более ранние операции. "
+            "Выбери период, чтобы получить полную историю."
+        )
+
+    bot.send_message(
+        message.chat.id,
+        "\n\n".join(lines),
+        reply_markup=history_keyboard()
+    )
+
+
+
+# Пользователь выбирает период истории
+@bot.message_handler(
+    func=lambda message: message.text == HISTORY_PERIOD
+)
+def start_history_period(message):
+    telegram_id = message.from_user.id
+
+    if message.chat.type != "private":
+        return
+
+    if not is_user_verified(telegram_id):
+        bot.send_message(
+            message.chat.id,
+            "Сначала подтверди номер телефона через /start."
+        )
+        return
+
+    clear_user_state(telegram_id)
+    user_currencies.pop(message.chat.id, None)
+    user_states[telegram_id] = "history_start_date"
+
+    bot.send_message(
+        message.chat.id,
+        "Введи начальную дату в формате ДД.ММ.ГГГГ:",
+        reply_markup=transfer_keyboard()
+    )
+
+
+
+# Пользователь вводит начальную дату
+@bot.message_handler(
+    func=lambda message: (
+        message.chat.type == "private"
+        and user_states.get(message.from_user.id) == "history_start_date"
+        and message.text != MAIN_MENU
+    )
+)
+def history_start_date(message):
+    telegram_id = message.from_user.id
+
+    try:
+        start_date = datetime.strptime(
+            message.text.strip(), "%d.%m.%Y"
+        ).date()
+    except ValueError:
+        bot.send_message(
+            message.chat.id,
+            "❌ Неверная дата. Например: 01.12.2026"
+        )
+        return
+
+    user_states[f"{telegram_id}_history_start"] = start_date.isoformat()
+    user_states[telegram_id] = "history_end_date"
+
+    bot.send_message(
+        message.chat.id,
+        "Теперь введи конечную дату в формате ДД.ММ.ГГГГ:",
+        reply_markup=transfer_keyboard()
+    )
+
+
+
+# Пользователь вводит конечную дату
+@bot.message_handler(
+    func=lambda message: (
+        message.chat.type == "private"
+        and user_states.get(message.from_user.id) == "history_end_date"
+        and message.text != MAIN_MENU
+    )
+)
+def history_end_date(message):
+    telegram_id = message.from_user.id
+
+    if not is_user_verified(telegram_id):
+        clear_user_state(telegram_id)
+        bot.send_message(message.chat.id, "Подтверди номер через /start.")
+        return
+
+    try:
+        end_date = datetime.strptime(
+            message.text.strip(), "%d.%m.%Y"
+        ).date().isoformat()
+    except ValueError:
+        bot.send_message(
+            message.chat.id,
+            "❌ Неверная дата. Например: 09.12.2026"
+        )
+        return
+
+    start_date = user_states.get(f"{telegram_id}_history_start")
+
+    if start_date is None:
+        start_history_period(message)
+        return
+
+    if end_date < start_date:
+        bot.send_message(
+            message.chat.id,
+            "❌ Конечная дата не может быть раньше начальной."
+        )
+        return
+
+    transactions = get_transaction_history(
+        telegram_id,
+        start_date=start_date,
+        end_date=end_date
+    )
+
+    clear_user_state(telegram_id)
+
+    if not transactions:
+        bot.send_message(
+            message.chat.id,
+            "За выбранный период операций нет.",
+            reply_markup=history_keyboard()
+        )
+        return
+
+    output = io.StringIO()
+    writer = csv.writer(output, delimiter=";")
+    writer.writerow(["Дата (UTC)", "Операция", "Сумма"])
+
+    for sender_id, recipient_id, amount, created_at in transactions:
+        if sender_id == telegram_id:
+            writer.writerow([created_at, "Перевод", -amount])
+        else:
+            writer.writerow([created_at, "Поступление", amount])
+
+    document = io.BytesIO(
+        output.getvalue().encode("utf-8-sig")
+    )
+    document.name = f"history_{start_date}_{end_date}.csv"
+
+    bot.send_document(
+        message.chat.id,
+        document,
+        caption=f"📋 Найдено операций: {len(transactions)}",
+        reply_markup=history_keyboard()
+    )
+
+
 # Пользователь начинает поиск получателя перевода
 @bot.message_handler(
     func=lambda message: message.text == TRANSFER
