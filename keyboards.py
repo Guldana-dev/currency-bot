@@ -14,6 +14,8 @@ MAIN_MENU = "🏠 Главное меню"
 PROFILE = "👤 Мой профиль"
 BALANCE = "💰 Баланс"
 TRANSFER = "💸 Перевод"
+TRANSACTION_HISTORY = "📋 История операций"
+HISTORY_PERIOD = "📅 Выбрать период"
 EDIT_PROFILE = "✏️ Изменить профиль"
 BACK = "⬅️ Назад"
 
@@ -40,7 +42,7 @@ def action_keyboard():
 def main_keyboard():
     keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True)
     keyboard.add(PROFILE, BALANCE)
-    keyboard.add(TRANSFER)
+    keyboard.add(TRANSFER, TRANSACTION_HISTORY)
     keyboard.add(USD, EUR, RUB, CNY)
     return keyboard
 
@@ -73,5 +75,13 @@ def transfer_keyboard():
     keyboard = types.ReplyKeyboardMarkup(
         resize_keyboard=True
     )
+    keyboard.add(MAIN_MENU)
+    return keyboard
+
+
+# Клавиатура истории операций
+def history_keyboard():
+    keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    keyboard.add(HISTORY_PERIOD)
     keyboard.add(MAIN_MENU)
     return keyboard
