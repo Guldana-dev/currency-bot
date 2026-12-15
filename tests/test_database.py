@@ -242,3 +242,92 @@ def test_transfer_rollback(tmp_path, monkeypatch):
     assert result is False
     assert database.get_balance(123) == 1000
     assert database.get_balance(456) == 1000
+
+
+def test_transaction_history_after_transfer(tmp_path, monkeypatch):
+    prepare_transfer_users(tmp_path, monkeypatch)
+
+    assert database.transfer_money(123, 456, 300) is True
+
+    sender_history = database.get_transaction_history(123)
+    recipient_history = database.get_transaction_history(456)
+
+    assert len(sender_history) == 1
+    assert len(recipient_history) == 1
+    assert sender_history[0][:3] == (123, 456, 300)
+    assert sender_history == recipient_history
+
+
+def test_failed_transfer_not_in_history(tmp_path, monkeypatch):
+    prepare_transfer_users(tmp_path, monkeypatch)
+
+    assert database.transfer_money(123, 456, 1500) is False
+
+    assert database.get_transaction_history(123) == []
+    assert database.get_transaction_history(456) == []
+
+
+def test_transaction_history_limit(tmp_path, monkeypatch):
+    prepare_transfer_users(tmp_path, monkeypatch)
+
+    for amount in (100, 200, 300):
+        assert database.transfer_money(123, 456, amount) is True
+
+    history = database.get_transaction_history(123, limit=2)
+
+    assert len(history) == 2
+    assert history[0][2] == 300
+    assert history[1][2] == 200
+
+
+def test_transaction_history_privacy(tmp_path, monkeypatch):
+    prepare_transfer_users(tmp_path, monkeypatch)
+
+    database.save_user(789, "Other", "User")
+
+    assert database.transfer_money(123, 456, 100) is True
+    assert database.get_transaction_history(789) == []
+
+
+def test_transaction_history_date_filter(tmp_path, monkeypatch):
+    db_path = prepare_transfer_users(tmp_path, monkeypatch)
+
+    assert database.transfer_money(123, 456, 100) is True
+    assert database.transfer_money(123, 456, 200) is True
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE transactions SET created_at = ? WHERE amount = ?",
+            ("2026-12-01 10:00:00", 100)
+        )
+        conn.execute(
+            "UPDATE transactions SET created_at = ? WHERE amount = ?",
+            ("2026-12-09 10:00:00", 200)
+        )
+
+    history = database.get_transaction_history(
+        123,
+        start_date="2026-12-09",
+        end_date="2026-12-09"
+    )
+
+    assert len(history) == 1
+    assert history[0][2] == 200
+
+
+def test_transfer_rollback_on_history_failure(tmp_path, monkeypatch):
+    db_path = prepare_transfer_users(tmp_path, monkeypatch)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_transaction_insert
+            BEFORE INSERT ON transactions
+            BEGIN
+                SELECT RAISE(ABORT, 'History failed');
+            END;
+        """)
+
+    assert database.transfer_money(123, 456, 300) is False
+    assert database.get_balance(123) == 1000
+    assert database.get_balance(456) == 1000
+    assert database.get_transaction_history(123) == []
